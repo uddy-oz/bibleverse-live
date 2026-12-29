@@ -78,6 +78,9 @@ queries can return no match. There is no Gemini integration.
 
 ### Third-Party Components
 
+The build ships the browser bundle's license texts at `/third-party-notices.txt`
+and the Scripture dataset notice at `/scrollmapper-LICENSE.txt`.
+
 - [Scrollmapper dataset tooling][scrollmapper-license] is MIT. The selected
   snapshot is its 1769 KJV edition; the original KJV is public domain in the
   U.S., but the Authorized Version has separate [UK Crown rights][kjv-rights].
