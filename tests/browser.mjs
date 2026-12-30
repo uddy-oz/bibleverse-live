@@ -39,7 +39,7 @@ const preview = (page) => page.getByRole("region", { name: "Preview", exact: tru
 const live = (page) => page.getByRole("region", { name: "Live Display", exact: true });
 const ref = (area) => area.locator(".passageReference");
 async function search(page, query) {
-  await page.getByRole("combobox").fill(query);
+  await page.locator("#scripture-search").fill(query);
   await page.getByRole("button", { name: "Search", exact: true }).click();
 }
 async function shot(page, name) {
@@ -106,7 +106,7 @@ test("autocomplete keyboard selection retains the verse; range navigation breaks
   try {
     const page = await context.newPage();
     await page.goto(url);
-    const input = page.getByRole("combobox");
+    const input = page.locator("#scripture-search");
     await input.fill("cor 13:4");
     await input.press("ArrowDown");
     await input.press("Enter");
@@ -239,6 +239,12 @@ test("native microphone denial is recoverable; injected recognition only updates
   const context = await browser.newContext();
   try {
     await context.addInitScript(() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const audio = new AudioContext();
+        const dest = audio.createMediaStreamDestination();
+        window.track = dest.stream.getAudioTracks()[0];
+        return dest.stream;
+      };
       window.SpeechRecognition = class {
         start() { window.recognizer = this; this.onstart?.(); }
         abort() { this.onend?.(); }
@@ -250,6 +256,7 @@ test("native microphone denial is recoverable; injected recognition only updates
     await ref(preview(page)).filter({ hasText: "John 3:16" }).waitFor();
     await page.getByRole("button", { name: "Send Live" }).click();
     await page.getByRole("button", { name: "Start Listening" }).click();
+    await page.waitForFunction(() => window.recognizer);
     const hear = (text, isFinal = true) => page.evaluate(([transcript, isFinal]) => {
       window.recognizer.onresult?.({ resultIndex: 0, results: [{ isFinal, 0: { transcript } }] });
     }, [text, isFinal]);
@@ -261,7 +268,7 @@ test("native microphone denial is recoverable; injected recognition only updates
     await hear("First Corinthians chapter thirteen verse four");
     await ref(preview(page)).filter({ hasText: "1 Corinthians 13:4" }).waitFor();
     assert.match(await ref(live(page)).textContent(), /John 3:16/);
-    const input = page.getByRole("combobox");
+    const input = page.locator("#scripture-search");
     await input.fill("");
     await hear("relations five is five");
     await ref(preview(page)).filter({ hasText: "Revelation 5:5" }).waitFor();
@@ -281,7 +288,23 @@ test("native microphone denial is recoverable; injected recognition only updates
       results: [{ isFinal: true, length: 2, 0: { transcript: "bad audio" }, 1: { transcript: "Psalm 23:1" } }] }));
     await ref(preview(page)).filter({ hasText: "Psalm 23:1" }).waitFor();
     assert.match(await ref(live(page)).textContent(), /John 3:16/);
+    await hear("Sorry, I meant verse six.");
+    await ref(preview(page)).filter({ hasText: "Psalm 23:6" }).waitFor();
+    await page.evaluate(() => window.recognizer.onresult({ resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: "Mark 3:4", confidence: 0.35 } }] }));
+    await page.getByRole("button", { name: "Mark 3:4" }).waitFor();
+    assert.match(await ref(preview(page)).textContent(), /Psalm 23:6/);
+    await page.evaluate(() => {
+      window.first = window.recognizer;
+      window.first.onend();
+    });
+    await page.waitForFunction(() => window.first !== window.recognizer);
+    await hear("John 3:16");
+    await ref(preview(page)).filter({ hasText: "John 3:16" }).waitFor();
+    await hear("Psalm 23:1");
+    await ref(preview(page)).filter({ hasText: "Psalm 23:1" }).waitFor();
     await page.getByRole("button", { name: "Stop Listening" }).click();
+    assert.equal(await page.evaluate(() => window.track.readyState), "ended");
     await hear("Psalm twenty three");
     assert.match(await ref(preview(page)).textContent(), /Psalm 23:1/);
   } finally { await context.close(); }
@@ -310,6 +333,41 @@ test("topic search uses the actual embedding model, with keyword fallback on mod
     await page.getByRole("button", { name: /^Isaiah 41:10/ }).waitFor();
   } finally { await blocked.close(); }
 }, { timeout: 90000 });
+
+test("stop during permission prompt and cap repeated transcription failures", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.addInitScript(() => {
+      window.starts = 0;
+      navigator.mediaDevices.getUserMedia = () => new Promise(resolve => {
+        const stream = new AudioContext().createMediaStreamDestination().stream;
+        window.capture = stream.getAudioTracks()[0];
+        window.grant = () => resolve(stream);
+      });
+      window.SpeechRecognition = class {
+        start() {
+          window.starts++;
+          this.onstart();
+          this.onerror({ error: "network" });
+          this.onend();
+        }
+        abort() { this.onend(); }
+      };
+    });
+    await page.goto(url);
+    const start = page.getByRole("button", { name: "Start Listening" });
+    await start.click();
+    await page.getByRole("button", { name: "Stop Listening" }).click();
+    await page.evaluate(() => window.grant());
+    await page.waitForFunction(() => window.capture.readyState === "ended");
+    assert.equal(await page.evaluate(() => window.starts), 0);
+    await start.click();
+    await page.evaluate(() => window.grant());
+    await page.getByText("Browser transcription unavailable. Try on-device speech.").waitFor();
+    assert.equal(await page.evaluate(() => window.starts), 5);
+    assert.equal(await page.evaluate(() => window.capture.readyState), "ended");
+  } finally { await page.close(); }
+}, { timeout: 45000 });
 
 test("local WhisperLiveKit streams WebM, combines final segments and releases audio", async () => {
   const context = await browser.newContext();

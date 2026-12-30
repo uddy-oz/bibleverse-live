@@ -1,4 +1,4 @@
-import { formatReference, parseReference, spokenReference } from "./reference.ts";
+import { formatReference, parseReference } from "./reference.ts";
 import { findQuotes, getPassage, loadCorpus, type Match, type Passage } from "./scripture.ts";
 import { topics } from "./topics.ts";
 
@@ -57,7 +57,9 @@ function rankWithModel(query: string, signal: AbortSignal) {
 }
 
 export async function searchScripture(query: string, signal: AbortSignal, fromVoice = false): Promise<SearchOutcome> {
-  const reference = fromVoice ? spokenReference(query) : parseReference(query);
+  // Speech references have already passed through the detector. Only explicit
+  // topic requests should reach this fallback from the microphone.
+  const reference = fromVoice ? null : parseReference(query);
   const data = await loadCorpus();
   signal.throwIfAborted();
   if (reference) return { type: "passage", passage: getPassage(data, reference), corrected: !!reference.corrected };

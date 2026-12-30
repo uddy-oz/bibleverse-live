@@ -20,4 +20,5 @@ for (const file of ["LICENSE", "ThirdPartyNotices.txt"]) {
 }
 
 notices.push("Scripture dataset: see /scrollmapper-LICENSE.txt.");
+notices.push("Optional model fetched from Hugging Face: onnx-community/whisper-tiny.en, Apache-2.0 (license text above). https://huggingface.co/onnx-community/whisper-tiny.en/tree/794207fec2761281fe63a23a94b7e9f53a4efbc1");
 await writeFile(new URL("dist/third-party-notices.txt", root), notices.join("\n\n==================================================\n\n") + "\n");

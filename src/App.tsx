@@ -5,9 +5,10 @@ import { bookSuggestions } from "./lib/books.ts";
 import { readLive, subscribeLive, writeLive } from "./lib/live.ts";
 import type { LiveSlide } from "./lib/live.ts";
 import { localWhisper } from "./lib/whisper.ts";
-import { formatReference, spokenReference } from "./lib/reference.ts";
+import { formatReference, type ScriptureReference } from "./lib/reference.ts";
+import { createDetector } from "./lib/speech.ts";
 import { adjacentVerse, findQuotes, getPassage, loadCorpus, SearchError } from "./lib/scripture.ts";
-import type { Match, Passage } from "./lib/scripture.ts";
+import type { Passage } from "./lib/scripture.ts";
 import { searchScripture } from "./lib/search.ts";
 import type { SearchOutcome } from "./lib/search.ts";
 import { useMicrophone } from "./lib/useMicrophone.ts";
@@ -103,6 +104,13 @@ function Controller() {
   const searchArea = useRef<HTMLFormElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const speechEpoch = useRef(0);
+  const detector = useRef<ReturnType<typeof createDetector> | null>(null);
+  const [choices, setChoices] = useState<string[]>([]);
+  function resetSpeech() {
+    speechEpoch.current++;
+    detector.current = null;
+    setChoices([]);
+  }
   const editing = useRef(false);
   const voiceRequest = useRef(false);
   const request = useRef<AbortController | null>(null);
@@ -113,12 +121,12 @@ function Controller() {
     live.text === runSlide.text && live.currentSlide === runSlide.currentSlide && live.totalSlides === runSlide.totalSlides);
   const suggestions = showBooks ? bookSuggestions(query) : [];
 
-  function runSearch(text: string, fromVoice = false, match?: Match, step?: { position: Position; direction: -1 | 1 }) {
+  function runSearch(text: string, fromVoice = false, match?: { address: ScriptureReference }, step?: { position: Position; direction: -1 | 1 }) {
     const clean = fromVoice ? text.trim().slice(-500) : text.trim().slice(0, 500);
     if (!clean && !step) return;
     // A live microphone must not take over a search the operator is typing or running.
     if (fromVoice && (editing.current || (request.current && !voiceRequest.current))) return;
-    speechEpoch.current++;
+    if (!fromVoice) resetSpeech();
     voiceRequest.current = fromVoice;
     editing.current = false;
     request.current?.abort();
@@ -135,7 +143,7 @@ function Controller() {
         if (step || match) {
           const data = await loadCorpus();
           active.signal.throwIfAborted();
-          result = { type: "passage", corrected: false, passage: step
+          result = { type: "passage", corrected: !!match?.address.corrected, passage: step
             ? adjacentVerse(data, step.position.passage, step.position.index, step.direction)
             : getPassage(data, match!.address) };
         } else {
@@ -145,9 +153,8 @@ function Controller() {
         if (result.type === "passage") {
           setPreview({ passage: result.passage, index: 0 });
           if (step || fromVoice) setQuery(result.passage.reference);
-          if (result.corrected) setNotice(`Matched ${result.passage.reference}.`);
+          if (result.corrected) setNotice(`${fromVoice ? "Corrected to" : "Matched"} ${result.passage.reference}.`);
         } else if (result.type === "matches") {
-          if (fromVoice) setQuery(clean);
           setResults(result);
           setPreview(null);
         } else {
@@ -167,18 +174,28 @@ function Controller() {
     })();
   }
 
-  const microphone = useMicrophone((text) => {
-    if (!/^(?:(?:please|go to the|go to) )?(?:(?:next|previous|last) (?:slide|verse)|clear(?: the)? display|blank(?: the)? (?:screen|display)|clear|send live)[.!?]*$/i.test(text.trim())) {
-      if (spokenReference(text) || /^(?:find|show|scriptures?|verses?|passages?|the bible says|it says)\b/i.test(text)) {
-        runSearch(text, true);
-      } else if (!editing.current && !request.current) {
-        // Ignore conversational speech unless it is a quotation in the corpus.
-        const epoch = speechEpoch.current;
-        void loadCorpus().then(data => {
-          if (epoch === speechEpoch.current && !editing.current && !request.current && findQuotes(data, text).length) runSearch(text, true);
-        }).catch(() => {});
+  const { meter, ...microphone } = useMicrophone((rows) => {
+    if (editing.current || (request.current && !voiceRequest.current)) return;
+    const epoch = speechEpoch.current;
+    void loadCorpus().then(data => {
+      if (epoch !== speechEpoch.current || editing.current) return;
+      const detect = detector.current ??= createDetector(data);
+      const decision = detect(rows);
+      setChoices(decision?.type === "suggest" ? decision.references : []);
+      if (decision?.type === "match") {
+        runSearch(formatReference(decision.address), true, decision);
+      } else if (!decision && !request.current) {
+        const text = rows[0].transcript.trim().slice(-500);
+        const topic = /^(?:(?:find|show)(?: me)? )?(?:bible )?(?:scriptures?|verses?|passages?) (?:about|on|for) /i.test(text);
+        if (rows[0].confidence && rows[0].confidence < 0.5) return;
+        if (topic) runSearch(text, true);
+        else if (text.split(/\s+/).length >= 5) {
+          setChoices(findQuotes(data, text).slice(0, 3).map(match => match.reference));
+        }
       }
-    }
+    }).catch(() => {
+      if (epoch === speechEpoch.current) setNotice("Scripture could not load. Check your connection.");
+    });
   });
 
   useEffect(() => {
@@ -196,6 +213,7 @@ function Controller() {
 
   function stageMove(direction: -1 | 1, allowAdjacent = false) {
     if (!preview || loading) return;
+    resetSpeech();
     const next = preview.index + direction;
     if (preview.passage.slides[next]) setPreview({ ...preview, index: next });
     else if (allowAdjacent) runSearch("", false, undefined, { position: preview, direction });
@@ -219,7 +237,7 @@ function Controller() {
   }
 
   function blank() {
-    speechEpoch.current++;
+    resetSpeech();
     request.current?.abort();
     request.current = null;
     setLoading(false);
@@ -296,7 +314,7 @@ function Controller() {
               aria-keyshortcuts="/" onKeyDown={inputKey} onFocus={() => setShowBooks(true)}
               onBlur={() => { setShowBooks(false); setActiveBook(-1); }}
               onChange={(event) => {
-                speechEpoch.current++;
+                resetSpeech();
                 editing.current = !!event.target.value.trim();
                 if (request.current) {
                   request.current.abort();
@@ -317,7 +335,7 @@ function Controller() {
         </form>
         <button type="button" className="microphone" aria-pressed={microphone.active}
           onClick={() => {
-            speechEpoch.current++;
+            resetSpeech();
             if (microphone.active) {
               microphone.stop();
               if (voiceRequest.current) {
@@ -327,6 +345,7 @@ function Controller() {
               }
             } else {
               editing.current = false;
+              void loadCorpus().catch(() => {});
               microphone.start();
             }
           }}>
@@ -335,7 +354,18 @@ function Controller() {
       </div>
       <div className="searchStatus">
         <p role="status"><span className={microphone.active ? "micDot active" : "micDot"}/>{microphone.status}</p>
+        {!localWhisper && <>
+          {microphone.active && <meter ref={meter} aria-label="Microphone level" min="0" max="1"/>}
+          <select className="engine" aria-label="Speech engine" disabled={microphone.active}
+            value={microphone.engine} onChange={e => microphone.setEngine(e.target.value)}>
+            <option value="browser">Browser speech</option>
+            <option value="device">On-device Whisper</option>
+          </select>
+        </>}
         {microphone.transcript && <p className="transcript">Heard: {microphone.transcript}</p>}
+        {microphone.active && choices.length > 0 && <div className="heardChoices">Did you mean?
+          {choices.map(ref => <button key={ref} onClick={() => runSearch(ref)}>{ref}</button>)}
+        </div>}
       </div>
       {(loading || notice) && <p className="notice" role="status">{loading ? "Searching scripture..." : notice}</p>}
     </section>

@@ -52,13 +52,21 @@ download. These variables configure tests, not the application.
 
 ## Voice recognition and optional WhisperLiveKit
 
-Start Listening uses your browser's speech service. The Heard line shows the
+Browser speech uses your browser's speech service, which may send audio to
+its provider. The Heard line shows the
 raw transcript. Preview and the search box show the verified passage instead.
 The app checks up to five browser alternatives, joins address fragments within
 four seconds, and applies sound alike corrections to spoken references.
 For example, "relations five is five" can resolve to Revelation 5:5. Always
 check Preview. Ordinary speech can be misheard and similar names can collide.
 Editing a manual query pauses voice staging until you submit or clear it.
+
+Choose **On-device Whisper** before starting to transcribe audio on this
+device instead. This downloads [Whisper tiny.en](https://huggingface.co/onnx-community/whisper-tiny.en/tree/794207fec2761281fe63a23a94b7e9f53a4efbc1)
+(English q8, about 41 MB, Apache-2.0) and the runtime on demand. It requires
+no server setup or key but can lag or skip segments on a busy laptop.
+Stop listening before switching engines. See the [speech evaluation](SPEECH.md)
+for measurements, privacy, failure modes and rehearsal instructions.
 
 For a local speech engine, use [WhisperLiveKit](https://github.com/QuentinFuxa/WhisperLiveKit)
 with its Deepgram compatible WebSocket endpoint. This is optional. Use Python

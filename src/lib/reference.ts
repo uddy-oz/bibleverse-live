@@ -18,7 +18,7 @@ const numbers = Object.fromEntries([
 const wordNumber = new RegExp(`\\b(one hundred(?: and)?(?: (?:${tens.join("|")})(?: (?:${ones.slice(1, 10).join("|")}))?| (?:${ones.slice(1).join("|")}))?|(?:${tens.join("|")})(?: (?:${ones.slice(1, 10).join("|")}))?|(?:${ones.join("|")}))\\b`, "g");
 const address = /^(.+?)\s+(?:chapter\s+)?(\d{1,3})(?:(?:\s*:\s*|\s+(?:from\s+)?(?:verses?\s+)?)(\d{1,3}))?(?:\s*(?:-|\bto\b|\bthrough\b|\buntil\b)\s*(?:verses?\s+)?(?:(\d{1,3})\s*:\s*)?(\d{1,3}))?$/;
 
-function normalizeNumbers(input: string) {
+export function normalizeNumbers(input: string) {
   return input.toLowerCase().trim()
     .replace(/\b([a-z]+)-([a-z]+)\b/g, "$1 $2")
     .replace(/[\u2013\u2014]/g, "-")
@@ -79,7 +79,9 @@ function phoneticBook(name: string) {
 
 export function spokenReference(text: string): ScriptureReference | null {
   const normalized = normalizeNumbers(text.slice(-500));
-  const clean = normalized.replace(/(\d)\s+(?:is|versus|verce|vs\.?|verse is)\s+(?=\d)/g, "$1 verse ")
+  const clean = normalized.replace(/(\d)\s*(?:s|v|vs\.?)\s*(?=\d)/g, "$1 verse ")
+    .replace(/(\d+)\s+(\d+)\s+2\s+(\d+)\b/g, "$1:$2-$3")
+    .replace(/(\d)\s+(?:is|versus|verce|verse is|(?:beginning|starting) (?:at|from|with) verse|and verse)\s+(?=\d)/g, "$1 verse ")
     .replace(/(\d)\s*[.]\s*(?=\d)/g, "$1:")
     .replace(/[.!?]+(?=\s|$)/g, "").replace(/\s*:\s*/g, ":");
   const words = clean.split(/\s+/);
@@ -92,8 +94,10 @@ export function spokenReference(text: string): ScriptureReference | null {
       const name = words.slice(start, offset).join(" ");
       if (start && /^(?:[1-3]|first|second|third|[123](?:st|nd|rd))$/.test(words[start - 1])) continue;
       const exact = findBook(name);
-      if (/^(?:am|re|ex)$/.test(name) && !words[i].includes(":") && offset === i) continue;
-      const alias = soundsLike.get(name);
+      if (/^(?:am|re|ex)$/.test(name) && (start || !words[i].includes(":")) && offset === i) continue;
+      // "Some" is too common to treat as Psalm without a scripture cue.
+      const alias = name === "some" && /\b(?:turn|open|read|book)\b/.test(words.slice(0,start).join(" "))
+        ? "Psalm" : soundsLike.get(name);
       let book = exact ?? (alias ? findBook(alias) : undefined);
       if (book === undefined && /^(?:[1-3] )?[a-z]{5,}$/.test(normalizeBook(name))) {
         book = correctBook(name) ?? phoneticBook(name);
@@ -101,10 +105,17 @@ export function spokenReference(text: string): ScriptureReference | null {
       if (book === undefined) continue;
       for (let end = Math.min(words.length, i + 8); end > i; end--) {
         if (/^(?:\d|chapter\b|verses?\b|through\b|until\b|to\b|-)/.test(words[end] ?? "")) continue;
-        const parsed = parseReference(books[book] + " " + words.slice(i, end).join(" "));
+        const digits = words.slice(i, end).join(" ");
+        // A spaced dash between two numbers can be ASR punctuation.
+        // Never reinterpret a verse range after a colon or "verse".
+        const fixed = digits.replace(/^(\d+) - (\d+)$/, "$1:$2");
+        const parsed = parseReference(books[book] + " " + fixed);
         if (!parsed || parsed.book !== book) continue;
-        if (exact === undefined && parsed.first === undefined && offset === i) continue;
-        return { ...parsed, corrected: exact === undefined || clean !== normalized };
+        if (parsed.first === undefined && offset === i) {
+          if (exact === undefined || end !== words.length) continue;
+          if (start && !/\b(?:read|open|turn|look|go|book|bibles?)\b/.test(words.slice(0, start).join(" "))) continue;
+        }
+        return { ...parsed, corrected: exact === undefined || clean !== normalized || fixed !== digits };
       }
     }
   }
