@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-type RecognitionResult = { isFinal: boolean; 0: { transcript: string } };
+import { speechSession } from "./speech.ts";
+import { localWhisper, startWhisper } from "./whisper.ts";
+
+type RecognitionResult = { isFinal: boolean; length?: number; [index: number]: { transcript: string } };
 type Recognition = {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
+  maxAlternatives: number;
   onstart: (() => void) | null;
   onend: (() => void) | null;
   onresult: ((event: { resultIndex: number; results: ArrayLike<RecognitionResult> }) => void) | null;
@@ -33,11 +37,14 @@ export function useMicrophone(onFinal: (text: string) => void) {
   const [status, setStatus] = useState("Microphone off");
   const [active, setActive] = useState(false);
   const [transcript, setTranscript] = useState("");
+  const whisperStop = useRef<(() => void) | undefined>(undefined);
   const current = useRef<Recognition | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const dispose = useCallback(() => {
     clearTimeout(timer.current);
+    whisperStop.current?.();
+    whisperStop.current = undefined;
     const recognition = current.current;
     current.current = null;
     if (!recognition) return;
@@ -54,7 +61,24 @@ export function useMicrophone(onFinal: (text: string) => void) {
   }
 
   function start() {
-    if (current.current) return;
+    if (current.current || whisperStop.current) return;
+    const accept = speechSession(onFinal);
+    if (localWhisper) {
+      try {
+        setActive(true);
+        setTranscript("");
+        setStatus("Connecting to local WhisperLiveKit...");
+        whisperStop.current = startWhisper(() => {
+          clearTimeout(timer.current);
+          setStatus("Listening with local WhisperLiveKit");
+        }, (text, final) => {
+          setTranscript(text);
+          if (final) accept([text]);
+        }, finish);
+        timer.current = setTimeout(() => finish("Local WhisperLiveKit did not start."), 15000);
+      } catch { finish("Local WhisperLiveKit needs a browser with WebM microphone support."); }
+      return;
+    }
     const Recognizer = recognitionClass();
     if (!Recognizer) {
       setStatus("Speech recognition is unavailable in this browser.");
@@ -68,7 +92,7 @@ export function useMicrophone(onFinal: (text: string) => void) {
       setActive(true);
       setTranscript("");
       setStatus("Waiting for microphone...");
-      let last = { text: "", at: 0 };
+      recognition.maxAlternatives = 5;
       recognition.onstart = () => {
         if (current.current !== recognition) return;
         clearTimeout(timer.current);
@@ -79,12 +103,11 @@ export function useMicrophone(onFinal: (text: string) => void) {
         const rows = Array.from(results).slice(resultIndex);
         const latest = rows.map((row) => row[0].transcript.trim()).join(" ").trim();
         if (latest) setTranscript(latest);
-        const final = rows.filter((row) => row.isFinal).map((row) => row[0].transcript.trim()).join(" ").trim();
-        const normalized = final.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ");
-        const now = Date.now();
-        if (normalized && (normalized !== last.text || now - last.at > 1500)) {
-          last = { text: normalized, at: now };
-          onFinal(final);
+        for (const row of rows) {
+          if (!row.isFinal) continue;
+          const texts = Array.from({ length: Math.min(row.length ?? 1, 5) },
+            (_, index) => row[index].transcript.trim()).filter(Boolean);
+          accept(texts);
         }
       };
       recognition.onerror = ({ error }) => {

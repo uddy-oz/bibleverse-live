@@ -261,9 +261,29 @@ test("native microphone denial is recoverable; injected recognition only updates
     await hear("First Corinthians chapter thirteen verse four");
     await ref(preview(page)).filter({ hasText: "1 Corinthians 13:4" }).waitFor();
     assert.match(await ref(live(page)).textContent(), /John 3:16/);
+    const input = page.getByRole("combobox");
+    await input.fill("");
+    await hear("relations five is five");
+    await ref(preview(page)).filter({ hasText: "Revelation 5:5" }).waitFor();
+    assert.equal(await input.inputValue(), "Revelation 5:5");
+    await page.getByText("Heard: relations five is five").waitFor();
+    await input.fill("Working on my next passage");
+    await hear("Genesis one verse one");
+    assert.equal(await input.inputValue(), "Working on my next passage");
+    await input.fill("");
+    await hear("what's happened to John 3:16");
+    await ref(preview(page)).filter({ hasText: "John 3:16" }).waitFor();
+    await hear("Revelations");
+    await hear("five");
+    await hear("verse five");
+    await ref(preview(page)).filter({ hasText: "Revelation 5:5" }).waitFor();
+    await page.evaluate(() => window.recognizer.onresult({ resultIndex: 0,
+      results: [{ isFinal: true, length: 2, 0: { transcript: "bad audio" }, 1: { transcript: "Psalm 23:1" } }] }));
+    await ref(preview(page)).filter({ hasText: "Psalm 23:1" }).waitFor();
+    assert.match(await ref(live(page)).textContent(), /John 3:16/);
     await page.getByRole("button", { name: "Stop Listening" }).click();
     await hear("Psalm twenty three");
-    assert.match(await ref(preview(page)).textContent(), /1 Corinthians 13:4/);
+    assert.match(await ref(preview(page)).textContent(), /Psalm 23:1/);
   } finally { await context.close(); }
 }, { timeout: 75000 });
 
@@ -290,3 +310,39 @@ test("topic search uses the actual embedding model, with keyword fallback on mod
     await page.getByRole("button", { name: /^Isaiah 41:10/ }).waitFor();
   } finally { await blocked.close(); }
 }, { timeout: 90000 });
+
+test("local WhisperLiveKit streams WebM, combines final segments and releases audio", async () => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const audio = new AudioContext();
+        const dest = audio.createMediaStreamDestination();
+        const source = audio.createOscillator();
+        source.connect(dest);
+        source.start();
+        window.testInput = dest.stream;
+        return dest.stream;
+      };
+    });
+    let sent = false;
+    await page.routeWebSocket(/127\.0\.0\.1:8000\/v1\/listen/, socket => {
+      socket.onMessage(frame => {
+        if (sent || !frame.length) return;
+        sent = true;
+        for (const [transcript, final] of [["Revelations", false], ["relations five", true], ["is five", true]]) {
+          socket.send(JSON.stringify({ type: "Results", is_final: final, speech_final: transcript === "is five",
+            channel: { alternatives: [{ transcript }] } }));
+        }
+      });
+    });
+    await page.goto(url + "/?speech=whisper");
+    await page.getByRole("button", { name: "Start local Whisper" }).click();
+    await ref(preview(page)).filter({ hasText: "Revelation 5:5" }).waitFor({ timeout: 10000 });
+    assert.equal(sent, true);
+    assert.equal(await ref(live(page)).count(), 0);
+    await page.getByRole("button", { name: "Stop Listening" }).click();
+    assert.equal(await page.evaluate(() => window.testInput.getTracks()[0].readyState), "ended");
+  } finally { await context.close(); }
+});

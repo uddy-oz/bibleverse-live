@@ -50,6 +50,34 @@ download. These variables configure tests, not the application.
 - Start Listening to stage scripture from final transcripts. Speech can never
   send live, navigate the projector, or blank it. Recently Live is session-only.
 
+## Voice recognition and optional WhisperLiveKit
+
+Start Listening uses your browser's speech service. The Heard line shows the
+raw transcript. Preview and the search box show the verified passage instead.
+The app checks up to five browser alternatives, joins address fragments within
+four seconds, and applies sound alike corrections to spoken references.
+For example, "relations five is five" can resolve to Revelation 5:5. Always
+check Preview. Ordinary speech can be misheard and similar names can collide.
+Editing a manual query pauses voice staging until you submit or clear it.
+
+For a local speech engine, use [WhisperLiveKit](https://github.com/QuentinFuxa/WhisperLiveKit)
+with its Deepgram compatible WebSocket endpoint. This is optional. Use Python
+3.11 to 3.13 in a virtual environment with FFmpeg on PATH, then run:
+
+```sh
+python -m pip install whisperlivekit
+wlk --host 127.0.0.1 --port 8000 --model base --language en
+```
+
+Use a release supporting `/v1/listen` with encoded WebM input. Leave PCM mode off.
+The server downloads its speech model on first use. Open the controller with
+`?speech=whisper` in Chrome on the same computer, then choose **Start local Whisper**.
+Allow local network access and microphone access if prompted. This mode sends
+WebM audio only to the local service on port 8000. It does not silently switch
+providers. Remove the query parameter to return to browser recognition.
+If browser policy blocks loopback connections, use the local Vite controller.
+The static Vercel deployment includes the client, not a hosted speech server.
+
 ## Architecture and AI
 
 React and TypeScript run on a static Vite site. Reference parsing is

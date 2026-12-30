@@ -4,8 +4,9 @@ import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Clock, Mic, Monitor, M
 import { bookSuggestions } from "./lib/books.ts";
 import { readLive, subscribeLive, writeLive } from "./lib/live.ts";
 import type { LiveSlide } from "./lib/live.ts";
-import { formatReference } from "./lib/reference.ts";
-import { adjacentVerse, getPassage, loadCorpus, SearchError } from "./lib/scripture.ts";
+import { localWhisper } from "./lib/whisper.ts";
+import { formatReference, spokenReference } from "./lib/reference.ts";
+import { adjacentVerse, findQuotes, getPassage, loadCorpus, SearchError } from "./lib/scripture.ts";
 import type { Match, Passage } from "./lib/scripture.ts";
 import { searchScripture } from "./lib/search.ts";
 import type { SearchOutcome } from "./lib/search.ts";
@@ -101,6 +102,9 @@ function Controller() {
   const [activeBook, setActiveBook] = useState(-1);
   const searchArea = useRef<HTMLFormElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  const speechEpoch = useRef(0);
+  const editing = useRef(false);
+  const voiceRequest = useRef(false);
   const request = useRef<AbortController | null>(null);
   const live = useSyncExternalStore(subscribeLive, readLive);
   const previewSlide = preview && project(preview);
@@ -110,14 +114,17 @@ function Controller() {
   const suggestions = showBooks ? bookSuggestions(query) : [];
 
   function runSearch(text: string, fromVoice = false, match?: Match, step?: { position: Position; direction: -1 | 1 }) {
-    const clean = text.trim().slice(0, 500);
+    const clean = fromVoice ? text.trim().slice(-500) : text.trim().slice(0, 500);
     if (!clean && !step) return;
     // A live microphone must not take over a search the operator is typing or running.
-    if (fromVoice && (request.current || document.activeElement === searchInput.current)) return;
+    if (fromVoice && (editing.current || (request.current && !voiceRequest.current))) return;
+    speechEpoch.current++;
+    voiceRequest.current = fromVoice;
+    editing.current = false;
     request.current?.abort();
     const active = new AbortController();
     request.current = active;
-    if (!step) setQuery(clean);
+    if (!step && !fromVoice) setQuery(clean);
     setShowBooks(false);
     setResults(null);
     setNotice("");
@@ -137,9 +144,10 @@ function Controller() {
         if (active.signal.aborted) return;
         if (result.type === "passage") {
           setPreview({ passage: result.passage, index: 0 });
-          if (step) setQuery(result.passage.reference);
+          if (step || fromVoice) setQuery(result.passage.reference);
           if (result.corrected) setNotice(`Matched ${result.passage.reference}.`);
         } else if (result.type === "matches") {
+          if (fromVoice) setQuery(clean);
           setResults(result);
           setPreview(null);
         } else {
@@ -161,7 +169,15 @@ function Controller() {
 
   const microphone = useMicrophone((text) => {
     if (!/^(?:(?:please|go to the|go to) )?(?:(?:next|previous|last) (?:slide|verse)|clear(?: the)? display|blank(?: the)? (?:screen|display)|clear|send live)[.!?]*$/i.test(text.trim())) {
-      runSearch(text, true);
+      if (spokenReference(text) || /^(?:find|show|scriptures?|verses?|passages?|the bible says|it says)\b/i.test(text)) {
+        runSearch(text, true);
+      } else if (!editing.current && !request.current) {
+        // Ignore conversational speech unless it is a quotation in the corpus.
+        const epoch = speechEpoch.current;
+        void loadCorpus().then(data => {
+          if (epoch === speechEpoch.current && !editing.current && !request.current && findQuotes(data, text).length) runSearch(text, true);
+        }).catch(() => {});
+      }
     }
   });
 
@@ -171,6 +187,7 @@ function Controller() {
     }
     document.addEventListener("pointerdown", close);
     return () => {
+      speechEpoch.current = -1;
       document.removeEventListener("pointerdown", close);
       request.current?.abort();
       request.current = null;
@@ -202,6 +219,7 @@ function Controller() {
   }
 
   function blank() {
+    speechEpoch.current++;
     request.current?.abort();
     request.current = null;
     setLoading(false);
@@ -234,6 +252,7 @@ function Controller() {
   function selectBook(index: number) {
     const suggestion = suggestions[index];
     if (!suggestion) return;
+    editing.current = true;
     setQuery(suggestion.input);
     setShowBooks(false);
     setActiveBook(-1);
@@ -276,7 +295,18 @@ function Controller() {
               aria-activedescendant={suggestions[activeBook] ? `book-${activeBook}` : undefined}
               aria-keyshortcuts="/" onKeyDown={inputKey} onFocus={() => setShowBooks(true)}
               onBlur={() => { setShowBooks(false); setActiveBook(-1); }}
-              onChange={(event) => { setQuery(event.target.value); setShowBooks(true); setActiveBook(-1); }}
+              onChange={(event) => {
+                speechEpoch.current++;
+                editing.current = !!event.target.value.trim();
+                if (request.current) {
+                  request.current.abort();
+                  request.current = null;
+                  setLoading(false);
+                }
+                setQuery(event.target.value);
+                setShowBooks(true);
+                setActiveBook(-1);
+              }}
             />
             {suggestions.length > 0 && <div className="bookOptions" id="book-options" role="listbox" aria-label="Bible books">
               {suggestions.map(({ book }, i) => <div key={book} id={`book-${i}`} role="option"
@@ -286,8 +316,21 @@ function Controller() {
           <button type="submit" className="primary" disabled={!query.trim()}>Search</button>
         </form>
         <button type="button" className="microphone" aria-pressed={microphone.active}
-          onClick={microphone.active ? microphone.stop : microphone.start}>
-          <Icon name="mic"/>{microphone.active ? "Stop Listening" : "Start Listening"}
+          onClick={() => {
+            speechEpoch.current++;
+            if (microphone.active) {
+              microphone.stop();
+              if (voiceRequest.current) {
+                request.current?.abort();
+                request.current = null;
+                setLoading(false);
+              }
+            } else {
+              editing.current = false;
+              microphone.start();
+            }
+          }}>
+          <Icon name="mic"/>{microphone.active ? "Stop Listening" : localWhisper ? "Start local Whisper" : "Start Listening"}
         </button>
       </div>
       <div className="searchStatus">

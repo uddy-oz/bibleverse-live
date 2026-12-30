@@ -1,4 +1,4 @@
-import { books, correctBook, findBook } from "./books.ts";
+import { books, correctBook, findBook, normalizeBook } from "./books.ts";
 
 export type ScriptureReference = {
   book: number;
@@ -18,8 +18,8 @@ const numbers = Object.fromEntries([
 const wordNumber = new RegExp(`\\b(one hundred(?: and)?(?: (?:${tens.join("|")})(?: (?:${ones.slice(1, 10).join("|")}))?| (?:${ones.slice(1).join("|")}))?|(?:${tens.join("|")})(?: (?:${ones.slice(1, 10).join("|")}))?|(?:${ones.join("|")}))\\b`, "g");
 const address = /^(.+?)\s+(?:chapter\s+)?(\d{1,3})(?:(?:\s*:\s*|\s+(?:from\s+)?(?:verses?\s+)?)(\d{1,3}))?(?:\s*(?:-|\bto\b|\bthrough\b|\buntil\b)\s*(?:verses?\s+)?(?:(\d{1,3})\s*:\s*)?(\d{1,3}))?$/;
 
-export function parseReference(input: string): ScriptureReference | null {
-  const clean = input.toLowerCase().trim()
+function normalizeNumbers(input: string) {
+  return input.toLowerCase().trim()
     .replace(/\b([a-z]+)-([a-z]+)\b/g, "$1 $2")
     .replace(/[\u2013\u2014]/g, "-")
     .replace(/\s*[,;]\s*/g, " ")
@@ -27,7 +27,10 @@ export function parseReference(input: string): ScriptureReference | null {
     .replace(/\s+/g, " ")
     .replace(wordNumber, (words: string) => String(words.replace("one hundred", "hundred").split(" ")
       .reduce((sum, word) => sum + (word === "hundred" ? 100 : numbers[word] ?? 0), 0)));
-  const match = clean.match(address);
+}
+
+export function parseReference(input: string): ScriptureReference | null {
+  const match = normalizeNumbers(input).match(address);
   if (!match) return null;
   const [, bookText, chapter, first, endChapter, last] = match;
   const name = bookText.replace(/^(?:(?:please )?(?:open|turn|go)(?: (?:your |the )?bibles?)? to |(?:let'?s |please )?(?:read|look at) |(?:show|find)(?: me)? )/, "");
@@ -49,18 +52,60 @@ export function formatReference({ book, chapter, first, last, endChapter }: Scri
     ? start : `${start}-${endChapter === undefined ? "" : `${endChapter}:`}${last}`;
 }
 
-export function spokenReference(text: string) {
-  const whole = parseReference(text);
-  if (whole) return whole;
-  const words = text.trim().split(/\s+/);
-  const continuing = new RegExp(`^(?:\\d|chapter\\b|verses?\\b|to\\b|through\\b|until\\b|${[...ones, ...tens].map((word) => word + "\\b").join("|")})`, "i");
-  // Try known book names inside longer final transcripts, without accepting a truncated address.
-  for (let start = 0; start < words.length; start++) {
-    if (start > 0 && /^(?:[1-3]|first|second|third|one|two|three)$/i.test(words[start - 1])) continue;
-    for (let end = Math.min(words.length, start + 14); end > start + 1; end--) {
-      if (end < words.length && continuing.test(words[end])) continue;
-      const candidate = parseReference(words.slice(start, end).join(" "));
-      if (candidate && !candidate.corrected) return candidate;
+// Accept sound-alikes with a verse number or an explicit chapter cue.
+// Keep this vocabulary out of typed searches and ordinary quotations.
+const soundsLike = new Map([
+  ["relations", "Revelation"], ["revolutions", "Revelation"], ["revolution", "Revelation"],
+  ["revelations", "Revelation"], ["revelation's", "Revelation"],
+  ["salm", "Psalm"], ["salms", "Psalm"], ["palm", "Psalm"], ["palms", "Psalm"],
+  ["sam", "Psalm"], ["jean", "John"], ["johns", "John"],
+  ["axe", "Acts"], ["ax", "Acts"], ["romance", "Romans"], ["he brews", "Hebrews"],
+  ["filippians", "Philippians"], ["collossians", "Colossians"],
+]);
+
+// Only accept a unique consonant pattern on longer names. Preserve ordinals
+// and the first letter so a weak resemblance cannot cross book families.
+function soundKey(name: string) {
+  return normalizeBook(name).replace(/ph/g, "f").replace(/ck/g, "k")
+    .replace(/([a-z])\1+/g, "$1").replace(/([a-z])[aeiouy]+/g, "$1").replace(/s$/, "");
+}
+function phoneticBook(name: string) {
+  const key = soundKey(name);
+  if (key.replace(/[^a-z]/g, "").length < 4) return;
+  const matches = books.filter(book => soundKey(book) === key &&
+    Math.abs(book.length - normalizeBook(name).length) <= 2);
+  if (matches.length === 1) return books.indexOf(matches[0]);
+}
+
+export function spokenReference(text: string): ScriptureReference | null {
+  const normalized = normalizeNumbers(text.slice(-500));
+  const clean = normalized.replace(/(\d)\s+(?:is|versus|verce|vs\.?|verse is)\s+(?=\d)/g, "$1 verse ")
+    .replace(/(\d)\s*[.]\s*(?=\d)/g, "$1:")
+    .replace(/[.!?]+(?=\s|$)/g, "").replace(/\s*:\s*/g, ":");
+  const words = clean.split(/\s+/);
+  // Look only at names immediately before an address. Prefer the last complete
+  // reference if a speaker corrects themselves within the same utterance.
+  for (let i = words.length - 1; i > 0; i--) {
+    if (!/^\d/.test(words[i])) continue;
+    const offset = words[i - 1] === "chapter" ? i - 1 : i;
+    for (let start = Math.max(0, offset - 4); start < offset; start++) {
+      const name = words.slice(start, offset).join(" ");
+      if (start && /^(?:[1-3]|first|second|third|[123](?:st|nd|rd))$/.test(words[start - 1])) continue;
+      const exact = findBook(name);
+      if (/^(?:am|re|ex)$/.test(name) && !words[i].includes(":") && offset === i) continue;
+      const alias = soundsLike.get(name);
+      let book = exact ?? (alias ? findBook(alias) : undefined);
+      if (book === undefined && /^(?:[1-3] )?[a-z]{5,}$/.test(normalizeBook(name))) {
+        book = correctBook(name) ?? phoneticBook(name);
+      }
+      if (book === undefined) continue;
+      for (let end = Math.min(words.length, i + 8); end > i; end--) {
+        if (/^(?:\d|chapter\b|verses?\b|through\b|until\b|to\b|-)/.test(words[end] ?? "")) continue;
+        const parsed = parseReference(books[book] + " " + words.slice(i, end).join(" "));
+        if (!parsed || parsed.book !== book) continue;
+        if (exact === undefined && parsed.first === undefined && offset === i) continue;
+        return { ...parsed, corrected: exact === undefined || clean !== normalized };
+      }
     }
   }
   return null;
